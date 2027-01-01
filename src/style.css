@@ -267,6 +267,8 @@ button {
 }
 .brand-text small {
   margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: 12px;
   font-weight: 600;
   letter-spacing: 0.18em;
@@ -390,6 +392,7 @@ html.dark .legend {
   background: #a7adbb;
 }
 .hero-side {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 18px;
@@ -397,7 +400,7 @@ html.dark .legend {
 }
 .boards {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 14px;
 }
 .board {
@@ -532,6 +535,8 @@ html.dark .legend {
   gap: 8px;
 }
 .groups button {
+  max-width: 100%;
+  overflow-wrap: anywhere;
   padding: 5px 16px;
   font-size: 14px;
   font-weight: 700;
@@ -698,7 +703,7 @@ html.dark .legend {
 /* ---------- responsive ---------- */
 @media (max-width: 960px) {
   .hero {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     gap: 6px;
   }
   .hero-globe {
@@ -742,6 +747,9 @@ html.dark .legend {
     padding-left: 14px;
     padding-right: 14px;
   }
+  .board {
+    padding-inline: 9px;
+  }
   .board-v {
     font-size: 24px;
   }
@@ -749,15 +757,23 @@ html.dark .legend {
     font-size: 14px;
   }
   .grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
+/* Keep the dashboard still under the blurred detail panel. */
+.inspecting > :is(.sky, .hero, .shore, .sea) *,
+.inspecting .bar i::before,
+.card:not([data-visible]),
+.card:not([data-visible]) * {
+  animation-play-state: paused !important;
+}
 @media (prefers-reduced-motion: reduce) {
-  .cloud,
-  .rays,
-  .bubbles span,
-  .star {
-    animation: none;
+  .app * {
+    animation: none !important;
+    transition: none !important;
+  }
+  .grid .flash {
+    outline: 4px solid #ffd84a;
   }
 }
 

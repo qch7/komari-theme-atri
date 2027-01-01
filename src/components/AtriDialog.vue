@@ -25,18 +25,19 @@ let lastLine = ''
 function type(line: string) {
   clearInterval(typer)
   text.value = line
-  shown.value = ''
-  done.value = false
-  let i = 0
-  const chars = Array.from(line)
-  typer = window.setInterval(() => {
-    i++
-    shown.value = chars.slice(0, i).join('')
-    if (i >= chars.length) {
-      clearInterval(typer)
-      done.value = true
-    }
-  }, 38)
+  done.value = matchMedia('(prefers-reduced-motion: reduce)').matches
+  shown.value = done.value ? line : ''
+  if (!done.value) {
+    let i = 0
+    const chars = Array.from(line)
+    typer = window.setInterval(() => {
+      shown.value += chars[i++] ?? ''
+      if (i >= chars.length) {
+        clearInterval(typer)
+        done.value = true
+      }
+    }, 38)
+  }
   lastLine = line
   scheduleNext()
 }
@@ -79,6 +80,7 @@ watch(
   () => props.poolKey,
   () => {
     idx = 0
+    done.value = true
     next()
   },
 )
@@ -281,6 +283,7 @@ onBeforeUnmount(() => {
   line-height: 1.75;
   color: var(--text);
   min-height: 3.5em;
+  overflow-wrap: anywhere;
 }
 .vn-caret {
   margin-left: 6px;
@@ -361,6 +364,13 @@ onBeforeUnmount(() => {
   }
   50% {
     transform: translateY(3px);
+  }
+}
+@media (max-width: 380px) {
+  .vn-name {
+    left: 10px;
+    padding-inline: 10px;
+    z-index: 3;
   }
 }
 @media (prefers-reduced-motion: reduce) {

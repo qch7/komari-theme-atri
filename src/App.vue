@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch, type ObjectDirective } from 'vue'
 import { getLatest, getNodes, getPingOverview, getPublic, type NodeInfo, type NodeStatus, type PublicInfo } from './api'
 import { bytes, flagToCode, pct, speed } from './format'
 import { summarizeByNode, type NodePing } from './ping'
@@ -30,8 +30,8 @@ const DEFAULTS = {
 }
 
 const pub = ref<PublicInfo | null>(null)
-const nodes = ref<NodeInfo[]>([])
-const status = ref<Record<string, NodeStatus>>({})
+const nodes = shallowRef<NodeInfo[]>([])
+const status = shallowRef<Record<string, NodeStatus>>({})
 const loaded = ref(false)
 const error = ref('')
 const group = ref('全部')
@@ -82,7 +82,16 @@ let statusTimer = 0
 let nodesTimer = 0
 
 let fails = 0
-async function refreshStatus() {
+let pendingStatus: Promise<void> | undefined
+function refreshStatus() {
+  // Visibility changes can coincide with a scheduled poll.
+  pendingStatus ??= fetchStatus().finally(() => {
+    pendingStatus = undefined
+  })
+  return pendingStatus
+}
+
+async function fetchStatus() {
   try {
     status.value = await getLatest()
     fails = 0
@@ -111,7 +120,7 @@ async function refreshNodes() {
 }
 
 // latency for the node cards; probes run every 30–60 s, so a slow poll is plenty
-const pings = ref<Record<string, NodePing[]>>({})
+const pings = shallowRef<Record<string, NodePing[]>>({})
 let pingTimer = 0
 async function refreshPing() {
   if (document.hidden && Object.keys(pings.value).length) return
@@ -144,7 +153,7 @@ async function boot() {
 }
 
 const onVis = () => {
-  if (!document.hidden) {
+  if (nodesTimer && !document.hidden) {
     refreshStatus()
     scheduleStatus()
   }
@@ -170,6 +179,10 @@ const isOnline = (uuid: string) => !!status.value[uuid]?.online
 const groups = computed(() => {
   const set = new Set(nodes.value.map((n) => n.group).filter(Boolean))
   return set.size ? ['全部', ...set] : []
+})
+
+watch(groups, (available) => {
+  if (!available.includes(group.value)) group.value = '全部'
 })
 
 const sorted = computed(() => {
@@ -267,16 +280,18 @@ const pool = computed(() => {
 })
 
 const selectedNode = computed(() => nodes.value.find((n) => n.uuid === selected.value) || null)
+const detailGreeting = ref('')
 const detailLine = computed(() =>
   selectedNode.value
     ? isOnline(selectedNode.value.uuid)
-      ? fill(pick(LINES.detail), vars({ name: selectedNode.value.name }))
+      ? fill(detailGreeting.value, vars({ name: selectedNode.value.name }))
       : fill(LINES.offline[0], vars({ name: selectedNode.value.name }))
     : '',
 )
 
 // ---------- interactions ----------
 function open(uuid: string) {
+  detailGreeting.value = pick(LINES.detail)
   selected.value = uuid
   const l = locs.value[uuid]
   if (l) focus.value = { lat: l.lat, lon: l.lon, seq: Date.now() }
@@ -290,7 +305,10 @@ async function onGlobeSelect(p: GlobePoint) {
   flash.value = new Set(p.nodes.map((n) => n.uuid))
   dialog.value?.say(`${p.label}有 ${p.nodes.length} 台服务器哦：${p.nodes.map((n) => n.name).join('、')}。`, 'happy', 3000)
   await nextTick()
-  document.getElementById(`node-${p.nodes[0].uuid}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  document.getElementById(`node-${p.nodes[0].uuid}`)?.scrollIntoView({
+    behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
+    block: 'center',
+  })
   setTimeout(() => (flash.value = new Set()), 2600)
 }
 
@@ -313,11 +331,21 @@ function onCrab() {
 }
 
 const siteName = computed(() => pub.value?.sitename || 'Komari Monitor')
+// A single observer controls decorative animations across the entire card grid.
+const cardObserver = new IntersectionObserver((entries) => {
+  for (const entry of entries) entry.target.toggleAttribute('data-visible', entry.isIntersecting)
+})
+const vCardVisibility: ObjectDirective<HTMLElement> = {
+  mounted: (el) => cardObserver.observe(el),
+  unmounted: (el) => cardObserver.unobserve(el),
+}
+onBeforeUnmount(() => cardObserver.disconnect())
+
 const isPrivate = computed(() => /private/i.test(error.value))
 </script>
 
 <template>
-  <div class="app">
+  <div class="app" :class="{ inspecting: selectedNode }">
     <div class="sky" aria-hidden="true">
       <template v-if="!dark">
         <svg v-for="i in 5" :key="i" class="cloud" :class="`c${i}`" viewBox="0 0 120 64">
@@ -332,7 +360,7 @@ const isPrivate = computed(() => /private/i.test(error.value))
       </template>
     </div>
 
-    <header class="topbar">
+    <header :inert="!!selectedNode" class="topbar">
       <a class="brand" href="/">
         <img :src="head" alt="" class="brand-head" />
         <span class="brand-text">
@@ -357,10 +385,11 @@ const isPrivate = computed(() => /private/i.test(error.value))
       </nav>
     </header>
 
-    <section class="hero">
+    <section :inert="!!selectedNode" class="hero">
       <div class="hero-globe">
         <div class="tag"><Icon name="globe" size="20px" />Log.01 · 地球观测</div>
         <Globe
+          :paused="!!selectedNode || !loaded"
           :points="points"
           :dark="dark"
           :speed="settings.globe_speed"
@@ -401,9 +430,9 @@ const isPrivate = computed(() => /private/i.test(error.value))
       </div>
     </section>
 
-    <Shore :swimmer="settings.show_swimmer" @crab="onCrab" @poke="poke" />
+    <Shore :inert="!!selectedNode" :swimmer="settings.show_swimmer" @crab="onCrab" @poke="poke" />
 
-    <main class="sea">
+    <main :inert="!!selectedNode" class="sea">
       <div class="rays" aria-hidden="true" />
       <div class="bubbles" aria-hidden="true">
         <span v-for="i in 16" :key="i" :style="{ '--i': i }" />
@@ -436,6 +465,7 @@ const isPrivate = computed(() => /private/i.test(error.value))
       <div class="grid">
         <NodeCard
           v-for="n in sorted"
+          v-card-visibility
           :id="`node-${n.uuid}`"
           :key="n.uuid"
           :class="{ flash: flash.has(n.uuid) }"

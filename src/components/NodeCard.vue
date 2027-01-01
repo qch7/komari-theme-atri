@@ -76,7 +76,8 @@ const bars = computed(() => {
     tabindex="0"
     role="button"
     @click="emit('open')"
-    @keydown.enter="emit('open')"
+    @keydown.enter.prevent="emit('open')"
+    @keydown.space.prevent="emit('open')"
   >
     <header class="collar">
       <span v-if="node.region" class="flag">{{ node.region }}</span>
@@ -243,6 +244,8 @@ const bars = computed(() => {
   display: inline-flex;
   align-items: center;
   gap: 3px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   padding: 1px 8px;
   background: var(--paper-2);
   border: 1.5px solid var(--line);
@@ -290,15 +293,26 @@ const bars = computed(() => {
   height: 100%;
   border-radius: 999px;
   border-right: 2.5px solid var(--ink);
+  position: relative;
+  overflow: hidden;
+  transition: width 0.8s cubic-bezier(0.34, 1.3, 0.64, 1);
+  box-shadow: inset 0 3px 0 rgba(255, 255, 255, 0.35);
+}
+.bar i::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 0 -34px;
   background-image: repeating-linear-gradient(
     -45deg,
     rgba(255, 255, 255, 0.35) 0 6px,
     rgba(255, 255, 255, 0) 6px 12px
   );
   background-size: 34px 100%;
-  animation: stripes 1.2s linear infinite;
-  transition: width 0.8s cubic-bezier(0.34, 1.3, 0.64, 1);
-  box-shadow: inset 0 3px 0 rgba(255, 255, 255, 0.35);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .card[data-visible]:not(.offline) .bar i::before {
+    animation: stripes 1.2s linear infinite;
+  }
 }
 .bar.ok i {
   background-color: var(--bar-ok);
@@ -437,7 +451,7 @@ const bars = computed(() => {
   font-weight: 700;
 }
 .turbo {
-  animation: shake 0.5s ease-in-out infinite;
+  animation: shake 0.5s ease-in-out 2;
 }
 .turbo-tag {
   position: absolute;
@@ -479,7 +493,7 @@ const bars = computed(() => {
 }
 @keyframes stripes {
   to {
-    background-position: 34px 0;
+    transform: translateX(34px);
   }
 }
 @keyframes shake {
@@ -504,10 +518,8 @@ const bars = computed(() => {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .bar i,
-  .turbo,
-  .sunk img {
-    animation: none;
+  .bar i {
+    transition: none;
   }
 }
 </style>

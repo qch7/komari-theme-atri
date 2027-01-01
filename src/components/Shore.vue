@@ -47,6 +47,7 @@ const front = wave(2880, 12, 240, 28, 60)
 .shore {
   position: relative;
   margin-top: -40px;
+  overflow-x: clip;
   pointer-events: none;
 }
 .town {
@@ -249,6 +250,15 @@ const front = wave(2880, 12, 240, 28, 60)
   }
 }
 @media (prefers-reduced-motion: reduce) {
+  .crab {
+    left: 78%;
+  }
+  .walker {
+    left: 50%;
+  }
+  .swimmer {
+    left: 8%;
+  }
   .town,
   .wave,
   .swimmer,

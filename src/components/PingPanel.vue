@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { getNodePing, type PingRecord, type PingTask } from '../api'
 import { buildPingLines, latencyLevel, lossLevel, lossText, ms, type Beat } from '../ping'
 import Chart from './Chart.vue'
@@ -9,7 +9,7 @@ import Sprite from './Sprite.vue'
 const props = defineProps<{ uuid: string; hours: number }>()
 
 const tasks = ref<PingTask[]>([])
-const records = ref<PingRecord[]>([])
+const records = shallowRef<PingRecord[]>([])
 const loading = ref(false)
 const loaded = ref(false)
 const err = ref('')
@@ -44,7 +44,7 @@ async function load(reset = false) {
   }
 }
 
-watch(() => [props.uuid, span.value], () => load(true))
+watch([() => props.uuid, span], () => load(true))
 onMounted(() => {
   load()
   timer = window.setInterval(() => {
@@ -61,8 +61,9 @@ const lines = computed(() => built.value.lines)
 const empty = computed(() => loaded.value && !err.value && !lines.value.length)
 const series = computed(() => lines.value.map((l) => ({ name: l.name, color: l.color, values: l.values })))
 
+const beatTime = new Intl.DateTimeFormat('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit' })
 function beatTitle(b: Beat) {
-  const t = (x: number) => new Date(x).toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit' })
+  const t = beatTime.format
   if (!b.total) return `${t(b.from)}–${t(b.to)} · 无记录`
   return `${t(b.from)}–${t(b.to)} · 平均 ${ms(b.avg)} · 丢包 ${b.lost}/${b.total}`
 }
@@ -135,6 +136,7 @@ const typeLabel = (type: string) => (type ? type.toUpperCase() : '')
 .ping-list,
 .ping-empty {
   min-width: 0;
+  container-type: inline-size;
   padding: 12px 14px;
   background: var(--paper);
   border: 2.5px solid var(--ink);
@@ -241,7 +243,7 @@ const typeLabel = (type: string) => (type ? type.toUpperCase() : '')
 }
 .beats span {
   flex: 1;
-  min-width: 2px;
+  min-width: 0;
   border-radius: 3px;
   background: var(--track);
   border: 1.5px solid var(--ink);
@@ -313,12 +315,17 @@ const typeLabel = (type: string) => (type ? type.toUpperCase() : '')
 .ping-empty-atri {
   flex: none;
 }
-@media (max-width: 620px) {
+@container (max-width: 570px) {
   .ping {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+@container (max-width: 320px) {
   .ping-row {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .beats {
+    gap: 1px;
   }
   .ping-stats {
     flex-wrap: wrap;

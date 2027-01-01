@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { geoDistance, geoGraticule10, geoInterpolate, geoOrthographic, geoPath } from 'd3-geo'
+import { onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { geoDistance, geoGraticule10, geoInterpolate, geoOrthographic, geoPath, type GeoPermissibleObjects } from 'd3-geo'
 import { feature, mesh } from 'topojson-client'
 import worldUrl from 'world-atlas/countries-110m.json?url'
 import crabUrl from '../assets/atri/crab.webp'
@@ -9,6 +9,7 @@ import Icon from './Icon.vue'
 
 const props = defineProps<{
   points: GlobePoint[]
+  paused: boolean
   dark: boolean
   speed: number
   routes: boolean
@@ -20,7 +21,7 @@ const TAU = Math.PI * 2
 const HALF = Math.PI / 2
 const wrap = ref<HTMLDivElement>()
 const canvas = ref<HTMLCanvasElement>()
-const hover = ref<{ p: GlobePoint; x: number; y: number } | null>(null)
+const hover = shallowRef<{ p: GlobePoint; x: number; y: number } | null>(null)
 const loaded = ref(false)
 
 let land: any = null
@@ -33,7 +34,7 @@ const rot: [number, number, number] = [-128, -24, 0]
 let tweenFrom: [number, number] | null = null
 let tweenTo: [number, number] | null = null
 let tweenT = 0
-let dragging = false
+let pointerId: number | null = null
 let moved = false
 let lastX = 0
 let lastY = 0
@@ -46,8 +47,15 @@ let crabAngle = 0.8
 let crabPos: { x: number; y: number; front: boolean } = { x: -99, y: -99, front: false }
 let screenPins: { p: GlobePoint; x: number; y: number }[] = []
 let ro: ResizeObserver | null = null
-const reduced = typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches
+let observer: IntersectionObserver | null = null
+let visible = false
+const motion = matchMedia('(prefers-reduced-motion: reduce)')
+let mapKey = ''
+let gridPath: Path2D
+let landPath: Path2D | null
+let borderPath: Path2D | null
 const crabImg = new Image()
+crabImg.onload = requestDraw
 crabImg.src = crabUrl
 
 function palette() {
@@ -92,18 +100,22 @@ function resize() {
   const el = wrap.value
   const cv = canvas.value
   if (!el || !cv) return
-  size = Math.max(240, Math.floor(el.clientWidth))
-  dpr = Math.min(2.5, window.devicePixelRatio || 1)
+  const width = el.clientWidth
+  const ratio = Math.min(2, window.devicePixelRatio || 1)
+  if (!width || (size === width && ratio === dpr && cv.width === Math.round(width * ratio) && cv.height === cv.width)) return
+  size = width
+  dpr = ratio
   cv.width = Math.round(size * dpr)
   cv.height = Math.round(size * dpr)
-  cv.style.width = `${size}px`
-  cv.style.height = `${size}px`
+  hover.value = null
+  mapKey = ''
+  requestDraw()
 }
 
 function geom() {
   const cx = size / 2
   const cy = size / 2
-  const r = size / 2 - Math.max(30, size * 0.1)
+  const r = Math.max(1, size / 2 - Math.max(30, size * 0.1))
   return { cx, cy, r }
 }
 
@@ -182,20 +194,28 @@ function drawCrab(ctx: CanvasRenderingContext2D, cx: number, cy: number, r: numb
   void ink
 }
 
-function draw(now: number) {
-  const cv = canvas.value
-  if (!cv) return
-  const ctx = cv.getContext('2d')
-  if (!ctx) return
-  const c = palette()
+// Reuse the projected paths for a stationary globe and for both coastline strokes.
+function projectMap() {
   const { cx, cy, r } = geom()
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-  ctx.clearRect(0, 0, size, size)
   proj.scale(r).translate([cx, cy]).rotate(rot)
-  const path = geoPath(proj, ctx)
-  const center: [number, number] = [-rot[0], -rot[1]]
+  function project(shape: GeoPermissibleObjects) {
+    // d3 streams into the current path. Each Path2D already starts empty.
+    const path = Object.assign(new Path2D(), { beginPath() {} })
+    geoPath(proj, path)(shape)
+    return path
+  }
+  gridPath = project(graticule)
+  landPath = land ? project(land) : null
+  borderPath = borders ? project(borders) : null
+}
 
-  drawCrab(ctx, cx, cy, r, false, now, c.ink)
+function drawSurface(ctx: CanvasRenderingContext2D, c: ReturnType<typeof palette>) {
+  const { cx, cy, r } = geom()
+  const key = [rot[0], rot[1], loaded.value].join()
+  if (mapKey !== key) {
+    projectMap()
+    mapKey = key
+  }
 
   // sticker rim
   ctx.beginPath()
@@ -216,32 +236,24 @@ function draw(now: number) {
   ctx.fillStyle = g
   ctx.fill()
 
-  ctx.beginPath()
-  path(graticule)
   ctx.lineWidth = 1
   ctx.strokeStyle = c.grat
-  ctx.stroke()
+  ctx.stroke(gridPath)
 
-  if (land) {
+  if (landPath && borderPath) {
     ctx.lineJoin = 'round'
     ctx.lineCap = 'round'
-    ctx.beginPath()
-    path(land)
     ctx.lineWidth = Math.max(4, r * 0.03)
     ctx.strokeStyle = c.coast
-    ctx.stroke()
+    ctx.stroke(landPath)
     ctx.fillStyle = c.land
-    ctx.fill()
-    ctx.beginPath()
-    path(borders)
+    ctx.fill(landPath)
     ctx.lineWidth = 0.8
     ctx.strokeStyle = c.border
-    ctx.stroke()
-    ctx.beginPath()
-    path(land)
+    ctx.stroke(borderPath)
     ctx.lineWidth = 1.6
     ctx.strokeStyle = c.ink
-    ctx.stroke()
+    ctx.stroke(landPath)
   }
 
   // cartoon shading + shine
@@ -268,71 +280,96 @@ function draw(now: number) {
   ctx.lineWidth = 3
   ctx.strokeStyle = c.ink
   ctx.stroke()
+}
 
-  const pts = props.points
+type VisiblePin = { p: GlobePoint; x: number; y: number; a: number }
+const MAX_ROUTES = 15
 
-  // routes between cities
-  if (props.routes && pts.length > 1) {
-    const pairs: [GlobePoint, GlobePoint][] = []
-    for (let i = 0; i < pts.length; i++) for (let j = i + 1; j < pts.length; j++) pairs.push([pts[i], pts[j]])
-    pairs.slice(0, 15).forEach(([a, b], idx) => {
-      const A: [number, number] = [a.lon, a.lat]
-      const B: [number, number] = [b.lon, b.lat]
-      const dist = geoDistance(A, B)
-      if (dist < 0.01) return
-      const interp = geoInterpolate(A, B)
-      const lift = Math.min(0.32, 0.06 + dist * 0.22)
-      const N = 48
-      const xy: ([number, number] | null)[] = []
-      for (let i = 0; i <= N; i++) {
-        const ll = interp(i / N)
-        if (geoDistance(ll, center) > HALF - 0.02) {
-          xy.push(null)
-          continue
-        }
-        const p = proj(ll)!
-        const k = 1 + lift * Math.sin((Math.PI * i) / N)
-        xy.push([cx + (p[0] - cx) * k, cy + (p[1] - cy) * k])
-      }
-      const stroke = (w: number, col: string) => {
-        ctx.beginPath()
-        let pen = false
-        for (const p of xy) {
-          if (!p) {
-            pen = false
-            continue
-          }
-          if (pen) ctx.lineTo(p[0], p[1])
-          else ctx.moveTo(p[0], p[1])
-          pen = true
-        }
-        ctx.lineWidth = w
-        ctx.strokeStyle = col
-        ctx.stroke()
-      }
-      ctx.save()
-      ctx.setLineDash([7, 7])
-      ctx.lineDashOffset = -now * 0.03
-      stroke(5, c.ink)
-      stroke(2.6, c.route)
-      ctx.restore()
-      const ph = ((now / 2600 + idx * 0.37) % 1) * N
-      const p = xy[Math.round(ph)]
-      if (p) {
-        ctx.beginPath()
-        ctx.arc(p[0], p[1], 4, 0, TAU)
-        ctx.fillStyle = '#fff'
-        ctx.fill()
-        ctx.lineWidth = 2
-        ctx.strokeStyle = c.ink
-        ctx.stroke()
-      }
-    })
+function makeRoute(from: GlobePoint, to: GlobePoint) {
+  const a: [number, number] = [from.lon, from.lat]
+  const b: [number, number] = [to.lon, to.lat]
+  return {
+    from: from.key,
+    to: to.key,
+    line: { type: 'LineString' as const, coordinates: [a, b] },
+    interpolate: geoInterpolate(a, b),
+    phase: Math.abs(hash(from.key + '/' + to.key)) % 1,
   }
+}
 
-  // pins
-  const vis: { p: GlobePoint; x: number; y: number; a: number }[] = []
-  for (const p of pts) {
+let routes: ReturnType<typeof makeRoute>[] = []
+let routePins: GlobePoint[] = []
+
+function updateRoutes(pins: VisiblePin[], opacity: Map<string, number>) {
+  if (pins.length === routePins.length && pins.every(({ p }, i) => p === routePins[i])) return
+  routePins = pins.map(({ p }) => p)
+  // Keep existing connections when a new city appears at the horizon.
+  routes = routes.filter(({ from, to }) => opacity.has(from) && opacity.has(to))
+  for (let i = 0; i < pins.length && routes.length < MAX_ROUTES; i++) {
+    const from = pins[i].p
+    for (let j = i + 1; j < pins.length && routes.length < MAX_ROUTES; j++) {
+      const to = pins[j].p
+      if (routes.some((route) =>
+        (route.from === from.key && route.to === to.key) || (route.from === to.key && route.to === from.key)
+      )) continue
+      if (geoDistance([from.lon, from.lat], [to.lon, to.lat]) < 0.01) continue
+      routes.push(makeRoute(from, to))
+    }
+  }
+}
+
+function drawRoutes(ctx: CanvasRenderingContext2D, now: number, c: ReturnType<typeof palette>, pins: VisiblePin[]) {
+  const opacity = new Map(pins.map(({ p, a }) => [p.key, a]))
+  updateRoutes(pins, opacity)
+  const { cx, cy, r } = geom()
+  const path = geoPath(proj, ctx)
+  ctx.save()
+  // Keep the stroke and moving dots inside the globe's outline.
+  ctx.beginPath()
+  ctx.arc(cx, cy, Math.max(0, r - 1.5), 0, TAU)
+  ctx.clip()
+  ctx.lineDashOffset = -now * 0.03
+  for (const { from, to, line, interpolate, phase } of routes) {
+    const alpha = Math.min(opacity.get(from) ?? 0, opacity.get(to) ?? 0)
+    if (!alpha) continue
+    ctx.globalAlpha = alpha
+    ctx.setLineDash([7, 7])
+    ctx.beginPath()
+    path(line)
+    ctx.lineWidth = 5
+    ctx.strokeStyle = c.ink
+    ctx.stroke()
+    ctx.lineWidth = 2.6
+    ctx.strokeStyle = c.route
+    ctx.stroke()
+
+    const [x, y] = proj(interpolate((now / 2600 + phase) % 1))!
+    ctx.setLineDash([])
+    ctx.beginPath()
+    ctx.arc(x, y, 4, 0, TAU)
+    ctx.fillStyle = '#fff'
+    ctx.fill()
+    ctx.lineWidth = 2
+    ctx.strokeStyle = c.ink
+    ctx.stroke()
+  }
+  ctx.restore()
+}
+
+function draw(now: number) {
+  const ctx = canvas.value?.getContext('2d')
+  if (!ctx) return
+  const c = palette()
+  const { cx, cy, r } = geom()
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+  ctx.clearRect(0, 0, size, size)
+  const center: [number, number] = [-rot[0], -rot[1]]
+  drawCrab(ctx, cx, cy, r, false, now, c.ink)
+  drawSurface(ctx, c)
+
+  // Both endpoints must be visible. Fade each route with its dimmer pin.
+  const vis: VisiblePin[] = []
+  for (const p of props.points) {
     const ll: [number, number] = [p.lon, p.lat]
     const d = geoDistance(ll, center)
     if (d > HALF - 0.05) continue
@@ -340,8 +377,13 @@ function draw(now: number) {
     const [x, y] = proj(ll)!
     vis.push({ p, x, y, a })
   }
+  if (props.routes && vis.length > 1) {
+    drawRoutes(ctx, now, c, vis)
+  }
+
   screenPins = []
   const showLabels = vis.length <= 8
+  const labels: { left: number; right: number; y: number }[] = []
   ctx.font = '600 12px Fredoka, "Microsoft YaHei UI", "PingFang SC", sans-serif'
   for (const { p, x, y, a } of vis) {
     const anyOn = p.nodes.some((n) => n.online)
@@ -349,9 +391,9 @@ function draw(now: number) {
     const st = allOn ? '#35dc95' : anyOn ? '#ffbe3a' : '#9aa3b5'
     const isHover = hover.value?.p.key === p.key
     const s = isHover ? 1.25 : 1
-    const bob = reduced ? 0 : Math.sin(now / 420 + hash(p.key)) * 2
+    const bob = motion.matches ? 0 : Math.sin(now / 420 + hash(p.key)) * 2
     ctx.globalAlpha = a
-    if (anyOn) {
+    if (anyOn && !motion.matches) {
       for (let k = 0; k < 2; k++) {
         const ph = (now / 1700 + k * 0.5) % 1
         const rr = 6 + ph * 24
@@ -386,12 +428,23 @@ function draw(now: number) {
       ctx.fillText(String(p.nodes.length), bx, by + 0.5)
       ctx.font = '600 12px Fredoka, "Microsoft YaHei UI", "PingFang SC", sans-serif'
     }
+    screenPins.push({ p, x, y: y - bob - 18 * s })
     if (showLabels || isHover) {
       const text = p.label
-      const tw = ctx.measureText(text).width
-      const lx = x + 14 * s
-      const ly = y - bob - 19 * s
-      roundRect(ctx, lx, ly - 10, tw + 14, 20, 10)
+      const tw = Math.min(ctx.measureText(text).width, size * 0.38)
+      const ly = Math.max(12, y - bob - 19 * s)
+      const w = tw + 14
+      const lx = [x + 14 * s, x - 14 * s - w].find((left) => {
+        const right = left + w
+        if (left < 2 || right > size - 2) return false
+        if (labels.some((l) => Math.abs(l.y - ly) < 23 && left < l.right + 3 && right > l.left - 3)) return false
+        return !vis.some((pin) =>
+          pin.p !== p && pin.x > left - 12 && pin.x < right + 18 && pin.y > ly - 12 && pin.y < ly + 48
+        )
+      })
+      if (lx === undefined) continue
+      labels.push({ left: lx, right: lx + w, y: ly })
+      roundRect(ctx, lx, ly - 10, w, 20, 10)
       ctx.fillStyle = c.label
       ctx.fill()
       ctx.lineWidth = 2
@@ -400,11 +453,14 @@ function draw(now: number) {
       ctx.fillStyle = c.labelText
       ctx.textAlign = 'left'
       ctx.textBaseline = 'middle'
-      ctx.fillText(text, lx + 7, ly + 0.5)
+      ctx.fillText(text, lx + 7, ly + 0.5, tw)
     }
-    screenPins.push({ p, x, y: y - bob - 18 * s })
   }
   ctx.globalAlpha = 1
+  if (hover.value) {
+    const current = screenPins.find(({ p }) => p.key === hover.value?.p.key)
+    if (current?.p !== hover.value.p) hover.value = current ?? null
+  }
 
   drawCrab(ctx, cx, cy, r, true, now, c.ink)
 }
@@ -413,11 +469,29 @@ function ease(t: number) {
   return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2
 }
 
+function requestDraw() {
+  if (!raf && visible && !document.hidden && !props.paused) raf = requestAnimationFrame(frame)
+}
+
+function syncAnimation() {
+  cancelAnimationFrame(raf)
+  raf = 0
+  lastT = 0
+  hover.value = null
+  requestDraw()
+}
+
 function frame(now: number) {
-  const dt = lastT ? Math.min(0.05, (now - lastT) / 1000) : 0
+  raf = 0
+  // Limit idle animation to about 30 fps, keeping direct manipulation responsive.
+  if (!motion.matches && pointerId === null && !tweenTo && lastT && now - lastT < 1000 / 30 - 1) {
+    requestDraw()
+    return
+  }
+  const dt = lastT ? Math.min(0.1, (now - lastT) / 1000) : 0
   lastT = now
   if (tweenTo && tweenFrom) {
-    tweenT = Math.min(1, tweenT + dt / 1.2)
+    tweenT = motion.matches ? 1 : Math.min(1, tweenT + dt / 1.2)
     const e = ease(tweenT)
     rot[0] = tweenFrom[0] + (tweenTo[0] - tweenFrom[0]) * e
     rot[1] = tweenFrom[1] + (tweenTo[1] - tweenFrom[1]) * e
@@ -425,17 +499,17 @@ function frame(now: number) {
       tweenTo = null
       idleUntil = now + 5000
     }
-  } else if (!dragging && !hover.value && now > idleUntil) {
-    rot[0] += (reduced ? 0.3 : 1) * props.speed * dt
+  } else if (!motion.matches && pointerId === null && !hover.value && now > idleUntil) {
+    rot[0] += props.speed * dt
   }
-  if (!reduced) crabAngle += dt * 0.55
-  draw(now)
-  raf = requestAnimationFrame(frame)
+  if (!motion.matches) crabAngle += dt * 0.55
+  draw(motion.matches ? 0 : now)
+  if (!motion.matches) requestDraw()
 }
 
 function local(e: PointerEvent) {
   const rect = canvas.value!.getBoundingClientRect()
-  return { x: e.clientX - rect.left, y: e.clientY - rect.top }
+  return { x: (e.clientX - rect.left) * size / rect.width, y: (e.clientY - rect.top) * size / rect.height }
 }
 
 function hitPin(x: number, y: number) {
@@ -452,7 +526,8 @@ function hitPin(x: number, y: number) {
 }
 
 function onDown(e: PointerEvent) {
-  dragging = true
+  if (!e.isPrimary || e.button !== 0 || pointerId !== null) return
+  pointerId = e.pointerId
   moved = false
   downX = lastX = e.clientX
   downY = lastY = e.clientY
@@ -461,7 +536,9 @@ function onDown(e: PointerEvent) {
 }
 
 function onMove(e: PointerEvent) {
-  if (dragging) {
+  if (!e.isPrimary || tweenTo) return
+  if (pointerId !== null) {
+    if (e.pointerId !== pointerId) return
     const dx = e.clientX - lastX
     const dy = e.clientY - lastY
     lastX = e.clientX
@@ -472,29 +549,46 @@ function onMove(e: PointerEvent) {
     rot[0] += dx * k
     rot[1] = Math.max(-70, Math.min(70, rot[1] - dy * k))
     hover.value = null
+    requestDraw()
     return
   }
   const { x, y } = local(e)
   const hit = hitPin(x, y)
-  hover.value = hit
+  if (hover.value?.p.key !== hit?.p.key) {
+    hover.value = hit
+    requestDraw()
+  }
   const crabHit = crabPos.front && Math.hypot(crabPos.x - x, crabPos.y - y) < size * 0.05
   canvas.value!.style.cursor = hit || crabHit ? 'pointer' : 'grab'
 }
 
 function onUp(e: PointerEvent) {
-  if (dragging && !moved) {
+  if (e.pointerId !== pointerId) return
+  if (!moved) {
     const { x, y } = local(e)
     const hit = hitPin(x, y)
     if (hit) emit('select', hit.p)
     else if (crabPos.front && Math.hypot(crabPos.x - x, crabPos.y - y) < size * 0.05) emit('crab')
   }
-  dragging = false
+  endDrag(e)
+}
+
+function endDrag(e: PointerEvent) {
+  if (pointerId !== e.pointerId) return
+  pointerId = null
   idleUntil = performance.now() + 2500
+  onLeave()
 }
 
 function onLeave() {
-  if (!dragging) hover.value = null
+  if (pointerId === null && hover.value) {
+    hover.value = null
+    requestDraw()
+  }
 }
+
+watch(() => props.paused, syncAnimation)
+watch([() => props.points, () => props.dark, () => props.routes], requestDraw)
 
 watch(
   () => props.focus?.seq,
@@ -507,6 +601,8 @@ watch(
     tweenFrom = [rot[0], rot[1]]
     tweenTo = [rot[0] + dl, ty]
     tweenT = 0
+    hover.value = null
+    requestDraw()
   },
 )
 
@@ -514,7 +610,13 @@ onMounted(async () => {
   resize()
   ro = new ResizeObserver(resize)
   if (wrap.value) ro.observe(wrap.value)
-  raf = requestAnimationFrame(frame)
+  observer = new IntersectionObserver(([entry]) => {
+    visible = entry.isIntersecting
+    syncAnimation()
+  })
+  if (wrap.value) observer.observe(wrap.value)
+  document.addEventListener('visibilitychange', syncAnimation)
+  motion.addEventListener('change', syncAnimation)
   try {
     const topo = await (await fetch(worldUrl)).json()
     land = feature(topo, topo.objects.land)
@@ -523,12 +625,17 @@ onMounted(async () => {
     /* globe still renders as an ocean */
   }
   loaded.value = true
+  requestDraw()
   if (import.meta.env.DEV) (window as any).__globe = { rot, pins: () => screenPins, size: () => size }
 })
 
 onBeforeUnmount(() => {
   cancelAnimationFrame(raf)
+  visible = false
   ro?.disconnect()
+  observer?.disconnect()
+  document.removeEventListener('visibilitychange', syncAnimation)
+  motion.removeEventListener('change', syncAnimation)
 })
 </script>
 
@@ -540,14 +647,25 @@ onBeforeUnmount(() => {
       @pointerdown="onDown"
       @pointermove="onMove"
       @pointerup="onUp"
-      @pointercancel="onUp"
+      @pointercancel="endDrag"
+      @lostpointercapture="endDrag"
       @pointerleave="onLeave"
     />
-    <div v-if="hover" class="globe-tip" :style="{ left: `${hover.x}px`, top: `${hover.y}px` }">
+    <div
+      v-if="hover"
+      class="globe-tip"
+      :class="{ below: hover.y < 180 }"
+      :style="{
+        '--pin-x': `${hover.x}px`,
+        '--tip-left': `${Math.max(0, Math.min(size - 220, hover.x - 110))}px`,
+        top: `${hover.y}px`,
+      }"
+    >
       <div class="globe-tip-title"><Icon name="pin" size="18px" />{{ hover.p.label }}</div>
-      <div v-for="n in hover.p.nodes" :key="n.uuid" class="globe-tip-row">
+      <div v-for="n in hover.p.nodes.slice(0, 4)" :key="n.uuid" class="globe-tip-row">
         <i :class="n.online ? 'on' : 'off'" />{{ n.name }}
       </div>
+      <div v-if="hover.p.nodes.length > 4">另有 {{ hover.p.nodes.length - 4 }} 台</div>
       <div class="globe-tip-hint">点击查看 Log</div>
     </div>
   </div>
@@ -560,9 +678,13 @@ onBeforeUnmount(() => {
   aspect-ratio: 1;
   opacity: 0;
   transform: scale(0.92);
+  z-index: 1;
   transition:
     opacity 0.6s ease,
     transform 0.8s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.globe:has(.globe-tip) {
+  z-index: 4;
 }
 .globe.loaded {
   opacity: 1;
@@ -570,6 +692,8 @@ onBeforeUnmount(() => {
 }
 .globe-canvas {
   display: block;
+  width: 100%;
+  height: 100%;
   cursor: grab;
   touch-action: pan-y;
 }
@@ -578,9 +702,9 @@ onBeforeUnmount(() => {
 }
 .globe-tip {
   position: absolute;
-  transform: translate(-50%, calc(-100% - 14px));
-  min-width: 140px;
-  max-width: 240px;
+  left: var(--tip-left);
+  width: min(220px, 100%);
+  transform: translateY(calc(-100% - 14px));
   padding: 8px 12px;
   background: var(--paper);
   color: var(--text);
@@ -592,10 +716,18 @@ onBeforeUnmount(() => {
   z-index: 5;
   white-space: nowrap;
 }
+.globe-tip.below {
+  transform: translateY(24px);
+}
+.globe-tip.below::after {
+  top: -9px;
+  bottom: auto;
+  transform: translateX(-50%) rotate(225deg);
+}
 .globe-tip::after {
   content: '';
   position: absolute;
-  left: 50%;
+  left: clamp(12px, var(--pin-x) - var(--tip-left), 100% - 12px);
   bottom: -9px;
   width: 14px;
   height: 14px;
@@ -609,6 +741,7 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 4px;
   font-weight: 700;
+  overflow: hidden;
   margin-bottom: 4px;
 }
 .globe-tip-row {

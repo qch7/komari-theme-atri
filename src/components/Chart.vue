@@ -285,15 +285,18 @@ const emptyMessage = computed(() => {
   min-height: 18px;
 }
 .chip {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
   display: inline-flex;
   align-items: center;
   gap: 4px;
   line-height: 18px;
-  white-space: nowrap;
   color: var(--muted);
   font-family: Fredoka, 'Microsoft YaHei UI', sans-serif;
 }
 .chip b {
+  white-space: nowrap;
   color: var(--text);
   font-weight: 600;
   font-variant-numeric: tabular-nums;

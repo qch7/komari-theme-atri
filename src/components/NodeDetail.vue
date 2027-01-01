@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { getRecords, type LoadRecord, type NodeInfo, type NodeStatus } from '../api'
 import { ago, bytes, osShort, speed, uptime } from '../format'
 import Chart from './Chart.vue'
@@ -19,8 +19,8 @@ const RANGES = [
   { h: 24, label: '24 小时' },
 ]
 const hours = ref(0)
-const records = ref<LoadRecord[]>([])
-const liveRecords = ref<LoadRecord[]>([])
+const records = shallowRef<LoadRecord[]>([])
+const liveRecords = shallowRef<LoadRecord[]>([])
 const LIVE_WINDOW = 10 * 60000
 const MAX_LIVE_POINTS = 120
 const loading = ref(false)
@@ -31,6 +31,8 @@ let liveTimer = 0
 let revealTimer = 0
 let requestId = 0
 let previousOverflow = ''
+const closeButton = ref<HTMLButtonElement>()
+const opener = document.activeElement
 
 function appendLive(incoming: LoadRecord[]) {
   const cutoff = Date.now() - LIVE_WINDOW
@@ -81,13 +83,13 @@ async function load(reset = false) {
 }
 
 watch(
-  () => [props.node.uuid, hours.value],
+  [() => props.node.uuid, hours],
   () => load(true),
 )
 onMounted(() => {
   load()
   timer = window.setInterval(() => {
-    if (hours.value > 0 && !loading.value) load()
+    if (hours.value > 0 && !loading.value && !document.hidden) load()
   }, 60000)
   liveTimer = window.setInterval(() => {
     const first = liveRecords.value[0]
@@ -96,6 +98,7 @@ onMounted(() => {
   document.addEventListener('keydown', onKey)
   previousOverflow = document.body.style.overflow
   document.body.style.overflow = 'hidden'
+  closeButton.value?.focus({ preventScroll: true })
 })
 onBeforeUnmount(() => {
   requestId++
@@ -104,6 +107,7 @@ onBeforeUnmount(() => {
   clearTimeout(revealTimer)
   document.removeEventListener('keydown', onKey)
   document.body.style.overflow = previousOverflow
+  if (opener instanceof HTMLElement) opener.focus({ preventScroll: true })
 })
 function onKey(e: KeyboardEvent) {
   if (e.key === 'Escape') emit('close')
@@ -213,7 +217,7 @@ const info = computed(() => {
           <h2>{{ node.name }}</h2>
         </div>
         <span class="badge" :class="s?.online ? 'on' : 'off'">{{ s?.online ? '在线' : '离线' }}</span>
-        <button class="close" type="button" aria-label="关闭" @click="emit('close')"><Icon name="close" size="22px" /></button>
+        <button ref="closeButton" class="close" type="button" aria-label="关闭" @click="emit('close')"><Icon name="close" size="22px" /></button>
       </header>
 
       <div class="body">
@@ -294,6 +298,7 @@ const info = computed(() => {
   inset: 0;
   z-index: 50;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   place-items: center;
   padding: 18px;
   background: rgba(10, 30, 60, 0.45);
@@ -375,7 +380,7 @@ const info = computed(() => {
   height: 40px;
   flex: none;
   padding: 0;
-  color: var(--ink);
+  color: var(--text);
   background: var(--paper);
   border: 2.5px solid var(--ink);
   border-radius: 50%;
@@ -399,6 +404,9 @@ const info = computed(() => {
 .side,
 .main {
   min-width: 0;
+}
+.main {
+  container-type: inline-size;
 }
 .treasure {
   position: relative;
@@ -447,6 +455,10 @@ const info = computed(() => {
 .chest-tag.sad {
   background: #c9ced8;
   color: #3b4250;
+}
+.say,
+.remark {
+  overflow-wrap: anywhere;
 }
 .say {
   position: relative;
@@ -655,6 +667,18 @@ const info = computed(() => {
   .remark {
     margin-top: 12px;
   }
+  .tabs {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    width: 100%;
+    gap: 4px;
+  }
+  .tabs button {
+    font-size: 12px;
+    padding-inline: 0;
+  }
+}
+@container (max-width: 570px) {
   .charts {
     grid-template-columns: minmax(0, 1fr);
   }
