@@ -109,7 +109,8 @@ function resize() {
   cv.height = Math.round(size * dpr)
   hover.value = null
   mapKey = ''
-  requestDraw()
+  // Resizing clears the canvas, and the animation may be paused under the detail panel.
+  draw(motion.matches ? 0 : performance.now())
 }
 
 function geom() {
@@ -356,6 +357,46 @@ function drawRoutes(ctx: CanvasRenderingContext2D, now: number, c: ReturnType<ty
   ctx.restore()
 }
 
+type Label = { side: number; since: number; left: number; right: number; y: number }
+const LABEL_GAP = 6
+const LABEL_HOLD = 1200 // ms
+let labels = new Map<string, Label>()
+
+// A label stays put while its place is free. Moving or returning needs some spare room, so it doesn't flicker.
+function placeLabels(ctx: CanvasRenderingContext2D, pins: VisiblePin[], now: number) {
+  const previous = labels
+  labels = new Map()
+  const hovered = hover.value?.p.key
+  const candidates = pins
+    .filter(({ p }) => pins.length <= 8 || p.key === hovered)
+    .sort((a, b) => Number(!previous.get(a.p.key)?.side) - Number(!previous.get(b.p.key)?.side))
+  for (const { p, x, y } of candidates) {
+    const s = p.key === hovered ? 1.25 : 1
+    const w = Math.min(ctx.measureText(p.label).width, size * 0.38) + 14
+    // Leave out the pin's bobbing, which would move the label in and out of collisions.
+    const ly = Math.max(12, y - 19 * s)
+    const leftOf = (side: number) => (side > 0 ? x + 14 * s : x - 14 * s - w)
+    const fits = (side: number, gap: number) => {
+      const left = leftOf(side)
+      const right = left + w
+      if (left < 2 || right > size - 2) return false
+      for (const l of labels.values()) {
+        if (l.side && Math.abs(l.y - ly) < 23 + gap && left < l.right + 3 + gap && right > l.left - 3 - gap) return false
+      }
+      return !pins.some((pin) =>
+        pin.p !== p && pin.x > left - 12 - gap && pin.x < right + 18 + gap && pin.y > ly - 12 - gap && pin.y < ly + 48 + gap
+      )
+    }
+
+    const old = previous.get(p.key)
+    let side = 0
+    if (old?.side && fits(old.side, 0)) side = old.side
+    else if (!old || motion.matches || now - old.since > LABEL_HOLD) side = [1, -1].find((v) => fits(v, LABEL_GAP)) ?? 0
+    const left = leftOf(side)
+    labels.set(p.key, { side, since: old?.side === side ? old.since : now, left, right: left + w, y: ly })
+  }
+}
+
 function draw(now: number) {
   const ctx = canvas.value?.getContext('2d')
   if (!ctx) return
@@ -382,9 +423,8 @@ function draw(now: number) {
   }
 
   screenPins = []
-  const showLabels = vis.length <= 8
-  const labels: { left: number; right: number; y: number }[] = []
   ctx.font = '600 12px Fredoka, "Microsoft YaHei UI", "PingFang SC", sans-serif'
+  placeLabels(ctx, vis, now)
   for (const { p, x, y, a } of vis) {
     const anyOn = p.nodes.some((n) => n.online)
     const allOn = p.nodes.every((n) => n.online)
@@ -429,22 +469,11 @@ function draw(now: number) {
       ctx.font = '600 12px Fredoka, "Microsoft YaHei UI", "PingFang SC", sans-serif'
     }
     screenPins.push({ p, x, y: y - bob - 18 * s })
-    if (showLabels || isHover) {
-      const text = p.label
-      const tw = Math.min(ctx.measureText(text).width, size * 0.38)
+    const label = labels.get(p.key)
+    if (label?.side) {
+      const { left, right } = label
       const ly = Math.max(12, y - bob - 19 * s)
-      const w = tw + 14
-      const lx = [x + 14 * s, x - 14 * s - w].find((left) => {
-        const right = left + w
-        if (left < 2 || right > size - 2) return false
-        if (labels.some((l) => Math.abs(l.y - ly) < 23 && left < l.right + 3 && right > l.left - 3)) return false
-        return !vis.some((pin) =>
-          pin.p !== p && pin.x > left - 12 && pin.x < right + 18 && pin.y > ly - 12 && pin.y < ly + 48
-        )
-      })
-      if (lx === undefined) continue
-      labels.push({ left: lx, right: lx + w, y: ly })
-      roundRect(ctx, lx, ly - 10, w, 20, 10)
+      roundRect(ctx, left, ly - 10, right - left, 20, 10)
       ctx.fillStyle = c.label
       ctx.fill()
       ctx.lineWidth = 2
@@ -453,7 +482,7 @@ function draw(now: number) {
       ctx.fillStyle = c.labelText
       ctx.textAlign = 'left'
       ctx.textBaseline = 'middle'
-      ctx.fillText(text, lx + 7, ly + 0.5, tw)
+      ctx.fillText(p.label, left + 7, ly + 0.5, right - left - 14)
     }
   }
   ctx.globalAlpha = 1
